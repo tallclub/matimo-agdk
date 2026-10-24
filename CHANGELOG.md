@@ -619,7 +619,9 @@ added Dependabot for `uv` and GitHub Actions.
   per-request signature (see the adapter docstring). Google ADK got full
   per-request signing on 2026-09-28 (see that date's entry above) and is no
   longer part of this gap.
-- Rapid suspend is polled at the heartbeat interval, never pushed.
+- Rapid suspend: polling at the heartbeat interval is the guarantee; the SSE
+  push channel (added 2026-09-21, on by default) is best-effort and can be
+  `backoff`/`unsupported`/`disabled`, in which case only the poll bounds it.
 - `gateway_chat_model(provider="openai")` wires the sync `http_client` only, so
   `ChatOpenAI` async methods use a session header fixed at construction and are
   not signed. `gateway_*` helpers for LangChain and CrewAI need a sync

@@ -226,16 +226,29 @@ next, on two different timescales:
   is read fresh from the database on every such call, never from a stale
   cache. This is real and immediate.
 - **AGDK's own `governor.state`/`is_suspended()`/`raise_if_suspended()`/
-  `on_suspend(callback)` are POLLED, not pushed.** They reflect whatever
-  the last telemetry heartbeat response said, which can lag the true
-  server state by up to one heartbeat interval (sized automatically from
-  the server's reported staleness window, clamped to 15s-5min, or set
-  explicitly via `heartbeat_interval`). This is why the product calls this
-  "rapid suspend," never "instant kill": a long-running loop that never
-  calls Gateway again and never checks `governor.state` in between could,
-  in principle, keep running locally for up to that interval even after
-  being suspended. There is no push-based kill channel in v1 -- see
-  `docs/SERVER-CONTRACT.md` section 10.
+  `on_suspend(callback)` are updated by two paths: polling is the
+  guarantee, a push channel is the fast path.**
+  - *Polling (always on).* They reflect the last telemetry heartbeat
+    response, which can lag the true server state by up to one heartbeat
+    interval (sized automatically from the server's reported staleness
+    window, clamped to 15s-5min, or set explicitly via `heartbeat_interval`).
+  - *Push (on by default, best-effort).* A background consumer keeps
+    `GET /v1/control/stream` (Server-Sent Events) open and typically applies
+    a suspend, revoke or emergency-stop within about a second. A pushed
+    event only ever *tightens* local state; a relaxing event triggers an
+    immediate poll instead of being trusted. Check
+    `governor.control_stream_status` (`connecting`, `connected`, `backoff`,
+    `unsupported`, `disabled`). Disable with
+    `GatewayConfig(control_stream_enabled=False)` or `MATIMO_CONTROL_STREAM=0`.
+    An older Gateway without the route falls back to polling automatically.
+
+  Do not rely on the push channel for a hard bound: it can be down
+  (`backoff`/`unsupported`/`disabled`), and in that case the polling
+  interval above is the bound. This is why the product calls this "rapid
+  suspend," never "instant kill": a long-running loop that never calls
+  Gateway and never checks `governor.state` could keep running locally
+  for up to that interval, and a compromised or patched process can ignore
+  either signal. See `docs/SERVER-CONTRACT.md` sections 7.3 and 10.
 
 ## When Gateway is unreachable
 
