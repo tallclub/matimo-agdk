@@ -30,6 +30,16 @@ def _build_config(args: argparse.Namespace) -> GatewayConfig:
     return GatewayConfig.load(agent_name=getattr(args, "name", None), **overrides)
 
 
+# --signed-requests value -> registration body: required sends true, optional
+# sends false, tenant-default omits the field (needed for a Gateway that
+# predates it).
+_SIGNED_MODES: dict[str, bool | None] = {
+    "required": True,
+    "optional": False,
+    "tenant-default": None,
+}
+
+
 def cmd_register(args: argparse.Namespace) -> int:
     config = _build_config(args)
     if not config.api_key:
@@ -43,7 +53,11 @@ def cmd_register(args: argparse.Namespace) -> int:
             framework=args.framework,
             allowed_tool_categories=args.tool_category or None,
             overwrite=args.force,
+            require_signed_requests=_SIGNED_MODES[args.signed_requests],
         )
+    except ValueError as exc:
+        print(f"registration failed: {exc}", file=sys.stderr)
+        return 1
     except GatewayError as exc:
         print(f"registration failed: {exc.message}", file=sys.stderr)
         return 1
@@ -181,6 +195,16 @@ def build_parser() -> argparse.ArgumentParser:
         "--force",
         action="store_true",
         help="Replace existing local credentials for --name (destroys the old private key)",
+    )
+    p_register.add_argument(
+        "--signed-requests",
+        choices=list(_SIGNED_MODES),
+        default="required",
+        help=(
+            "Whether Gateway must see a valid Matimo-Agent-Signature on this agent's "
+            "calls. required (default) sends requireSignedRequests=true; optional sends "
+            "false; tenant-default omits the field (use against a Gateway that predates it)"
+        ),
     )
     p_register.set_defaults(func=cmd_register)
 

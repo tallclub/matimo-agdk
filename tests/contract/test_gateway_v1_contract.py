@@ -312,9 +312,17 @@ def test_registration_and_key_rotation_requests_and_responses(
 
 @pytest.mark.parametrize("framework", ["langchain", "google-adk", "crewai", "autogen", "custom"])
 def test_every_framework_the_sdk_can_register_is_in_the_servers_enum(framework: str) -> None:
-    from matimo_agdk.governor import _register_body
+    from matimo_agdk.governor import _build_register_body
 
-    body = _register_body(GatewayConfig(framework="custom"), "agent", framework, None, None, None)  # noqa: SLF001
+    body = _build_register_body(
+        GatewayConfig(framework="custom"),
+        display_name="agent",
+        framework=framework,
+        allowed_tool_categories=None,
+        allowed_llm_models=None,
+        registration_metadata=None,
+        require_signed_requests=None,
+    )  # noqa: SLF001
     assert_valid("RegisterIdentityRequest", body)
 
 

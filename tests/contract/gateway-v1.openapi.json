@@ -269,7 +269,10 @@
         "type": "object",
         "additionalProperties": false,
         "required": ["resumeToken"],
-        "properties": { "resumeToken": { "type": "string", "minLength": 1 } }
+        "properties": {
+          "resumeToken": { "type": "string", "minLength": 1 },
+          "waitSeconds": { "type": "integer", "minimum": 0, "maximum": 25 }
+        }
       },
       "ToolCheckStatusResponse": {
         "type": "object",
@@ -314,7 +317,8 @@
           "externalFramework": { "type": "string", "enum": ["langchain", "crewai", "google-adk", "google_adk", "autogen", "custom"] },
           "allowedToolCategories": { "type": "array", "items": { "type": "string" } },
           "allowedLlmModels": { "type": "array", "items": { "type": "string" } },
-          "registrationMetadata": { "type": "object" }
+          "registrationMetadata": { "type": "object" },
+          "requireSignedRequests": { "type": "boolean" }
         }
       },
       "RotateKeyRequest": { "type": "object", "additionalProperties": false, "maxProperties": 0 },

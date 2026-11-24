@@ -41,6 +41,25 @@ DEFAULT_POLL_INTERVAL_SECONDS = 3.0
 DEFAULT_POLL_MAX_INTERVAL_SECONDS = 60.0
 DEFAULT_MAX_WAIT_SECONDS = 4 * 3600.0
 
+# Gateway can hold a /tools/check/status request open until a pending approval
+# is decided (`waitSeconds`, server cap 25). 20 stays under the HTTP client's
+# 30 s read timeout. 0 turns it off (plain polling). A Gateway that predates the
+# field answers 400 validation_failed naming it; the governor then stops asking.
+DEFAULT_WAIT_SECONDS = 20
+MAX_WAIT_SECONDS_SERVER_CAP = 25
+WAIT_FIELD = "waitSeconds"
+
+
+def clamp_wait_seconds(value: int | float | None) -> int:
+    if value is None:
+        return 0
+    return max(0, min(int(value), MAX_WAIT_SECONDS_SERVER_CAP))
+
+
+def _wait_unsupported(exc: GatewayError) -> bool:
+    return exc.status_code == 400 and exc.code == "validation_failed" and WAIT_FIELD in exc.message
+
+
 # Gateway answers PENDING with *no* resumeToken when an identical check is
 # already in flight (reason "duplicate_check_in_flight"): the caller has
 # nothing to poll. The in-flight check's answer is cached server-side for
@@ -170,7 +189,9 @@ class ToolGovernor:
         max_wait_seconds: float = DEFAULT_MAX_WAIT_SECONDS,
         recheck_delays: tuple[float, ...] = DEFAULT_RECHECK_DELAYS,
         outage: OutageGuard | None = None,
+        wait_seconds: int = DEFAULT_WAIT_SECONDS,
     ) -> None:
+        self.wait_seconds = clamp_wait_seconds(wait_seconds)
         self._http = http
         self._identity_token = identity_token
         self._identity_id = identity_id
@@ -304,15 +325,28 @@ class ToolGovernor:
         self.outage.record_decision(tool_name, decision.decision, recognized=_is_recognized(data))
         return decision
 
-    def status(self, resume_token: str) -> ToolDecision:
-        resp = self._http.request(
-            "POST",
-            "/tools/check/status",
-            json_body={"resumeToken": resume_token},
-            headers=self._headers(),
-            idempotent=True,
-            **self._sign_kwargs(),
-        )
+    def status(self, resume_token: str, *, wait_seconds: int | None = None) -> ToolDecision:
+        """One /tools/check/status call. With wait_seconds > 0 (default: the
+        governor's setting) Gateway holds the request until the approval is
+        decided or the time is up, and then answers PENDING as usual."""
+        wait = clamp_wait_seconds(self.wait_seconds if wait_seconds is None else wait_seconds)
+        body: dict[str, Any] = {"resumeToken": resume_token}
+        if wait > 0:
+            body[WAIT_FIELD] = wait
+        try:
+            resp = self._http.request(
+                "POST",
+                "/tools/check/status",
+                json_body=body,
+                headers=self._headers(),
+                idempotent=True,
+                **self._sign_kwargs(),
+            )
+        except GatewayError as exc:
+            if wait > 0 and _wait_unsupported(exc):
+                self.wait_seconds = 0
+                return self.status(resume_token, wait_seconds=0)
+            raise
         self.outage.record_contact()
         return _decision_from(resp.data or {})
 
@@ -328,6 +362,8 @@ class ToolGovernor:
         budget = max_wait_seconds if max_wait_seconds is not None else self.max_wait_seconds
         deadline = time.monotonic() + budget
         while True:
+            started = time.monotonic()
+            waited = self.wait_seconds
             decision = self.status(resume_token)
             if not decision.pending:
                 return decision
@@ -336,6 +372,9 @@ class ToolGovernor:
                 raise ToolCheckTimeout(
                     f"tool check {resume_token} did not resolve within {budget:.0f}s"
                 )
+            if waited > 0 and self.wait_seconds > 0 and time.monotonic() - started >= waited - 1:
+                # Gateway held the request for the whole wait: ask again at once.
+                continue
             time.sleep(min(interval * random.uniform(0.9, 1.1), remaining))
             interval = min(interval * 2, self.poll_max_interval)
 
@@ -387,7 +426,9 @@ class AsyncToolGovernor:
         max_wait_seconds: float = DEFAULT_MAX_WAIT_SECONDS,
         recheck_delays: tuple[float, ...] = DEFAULT_RECHECK_DELAYS,
         outage: OutageGuard | None = None,
+        wait_seconds: int = DEFAULT_WAIT_SECONDS,
     ) -> None:
+        self.wait_seconds = clamp_wait_seconds(wait_seconds)
         self._http = http
         self._identity_token = identity_token
         self._identity_id = identity_id
@@ -511,15 +552,26 @@ class AsyncToolGovernor:
         self.outage.record_decision(tool_name, decision.decision, recognized=_is_recognized(data))
         return decision
 
-    async def status(self, resume_token: str) -> ToolDecision:
-        resp = await self._http.request(
-            "POST",
-            "/tools/check/status",
-            json_body={"resumeToken": resume_token},
-            headers=self._headers(),
-            idempotent=True,
-            **self._sign_kwargs(),
-        )
+    async def status(self, resume_token: str, *, wait_seconds: int | None = None) -> ToolDecision:
+        """Async twin of ToolGovernor.status()."""
+        wait = clamp_wait_seconds(self.wait_seconds if wait_seconds is None else wait_seconds)
+        body: dict[str, Any] = {"resumeToken": resume_token}
+        if wait > 0:
+            body[WAIT_FIELD] = wait
+        try:
+            resp = await self._http.request(
+                "POST",
+                "/tools/check/status",
+                json_body=body,
+                headers=self._headers(),
+                idempotent=True,
+                **self._sign_kwargs(),
+            )
+        except GatewayError as exc:
+            if wait > 0 and _wait_unsupported(exc):
+                self.wait_seconds = 0
+                return await self.status(resume_token, wait_seconds=0)
+            raise
         self.outage.record_contact()
         return _decision_from(resp.data or {})
 
@@ -534,6 +586,8 @@ class AsyncToolGovernor:
         budget = max_wait_seconds if max_wait_seconds is not None else self.max_wait_seconds
         deadline = time.monotonic() + budget
         while True:
+            started = time.monotonic()
+            waited = self.wait_seconds
             decision = await self.status(resume_token)
             if not decision.pending:
                 return decision
@@ -542,6 +596,8 @@ class AsyncToolGovernor:
                 raise ToolCheckTimeout(
                     f"tool check {resume_token} did not resolve within {budget:.0f}s"
                 )
+            if waited > 0 and self.wait_seconds > 0 and time.monotonic() - started >= waited - 1:
+                continue
             await asyncio.sleep(min(interval * random.uniform(0.9, 1.1), remaining))
             interval = min(interval * 2, self.poll_max_interval)
 

@@ -53,6 +53,15 @@ The full guide, from getting an API key to operating an agent, is [docs/USER-MAN
    matimo-agdk register --name my-agent --framework custom
    ```
 
+   Registration asks Gateway to require a valid `Matimo-Agent-Signature` on
+   this agent's LLM calls (`requireSignedRequests: true`). Pass
+   `--signed-requests optional` to turn that off, or
+   `--signed-requests tenant-default` to omit the field and let the tenant
+   default apply. This needs a Gateway release that supports the field; it is
+   not in a release yet, so against a released Gateway use `tenant-default`.
+   The google-adk adapter and `gateway_chat_model(provider="anthropic")` cannot
+   sign LLM calls, so register those agents with `optional`.
+
    This writes `~/.matimo/agents/my-agent.json` (identity metadata) and
    `~/.matimo/agents/my-agent.pem` (the private key, 0600 on POSIX). The
    private key is returned by the server exactly once, at registration --

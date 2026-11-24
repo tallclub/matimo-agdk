@@ -365,7 +365,7 @@ You can also register from code: `governor.register(display_name=..., framework=
 ### CLI
 
 ```
-matimo-agdk register   --name NAME --framework {langchain,google-adk,crewai,autogen,custom}
+matimo-agdk register   --name NAME --framework {langchain,google-adk,crewai,autogen,custom} [--signed-requests {required,optional,tenant-default}] [--force]
                   [--tool-category CAT ...] [--gateway-url URL] [--api-key KEY]
 matimo-agdk status     [--name NAME]      print the current GovernanceState from a live heartbeat
 matimo-agdk rotate-key [--name NAME]      new keypair, credentials file rewritten
@@ -494,7 +494,7 @@ Only the category Gateway resolves is trusted. `set_tool_category(name, category
 | Method | Purpose |
 |---|---|
 | `Governor.from_env(**overrides)` | Build from env plus credentials file |
-| `register(display_name=, framework=, allowed_tool_categories=, persist=True)` | Create an identity in code instead of the CLI |
+| `register(display_name=, framework=, allowed_tool_categories=, persist=True, require_signed_requests=True)` | Create an identity in code instead of the CLI. `require_signed_requests`: `True` sends `requireSignedRequests: true`, `False` sends `false`, `None` omits the field (needed for a Gateway without it) |
 | `start()` / `stop()` | Handshake and exporter lifecycle; also a context manager |
 | `run(name)` | Context manager yielding a run id |
 | `llm_span(**attrs)` / `tool_span(tool_name, **attrs)` | Record telemetry |

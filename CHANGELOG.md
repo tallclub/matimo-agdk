@@ -2,6 +2,45 @@
 
 All notable changes to this project are documented in this file.
 
+## [Unreleased]
+
+### Added
+
+- Tool-check long poll: `ToolGovernor.status()` / `await_decision()` (sync and async) send
+  `waitSeconds` (default 20, server cap 25) so Gateway holds the request until an approval is
+  decided instead of AGDK sleeping between polls. Set `GatewayConfig(tool_check_wait_seconds=0)`
+  or `MATIMO_TOOL_CHECK_WAIT_SECONDS=0` for plain polling. A Gateway that predates the field
+  answers 400 naming it; the governor then stops sending it and polls as before.
+
+- `register(require_signed_requests=True)` (sync and async) and
+  `matimo-agdk register --signed-requests {required,optional,tenant-default}`:
+  registration now sends `requireSignedRequests` so the agent is
+  signed-required from the start. `False` (`optional`) sends `false`; `None`
+  (`tenant-default`) omits the field.
+- A 400 `validation_failed` naming `requireSignedRequests` is re-raised with an
+  actionable message. AGDK does not retry without the field, because that would
+  silently register an unenforced agent.
+- `require_signed_requests=True` with `signing_enabled=False` raises
+  `ValueError` before any request is sent.
+
+### Compatibility
+
+- The Gateway side (Universal-AgentForge, branch `feature/matimo-super-agent`,
+  commit `6fc562de`) is not yet released: it is not contained in any tag, and
+  the latest tag, `v1.3.1`, predates it. Its registration schema is strict, so
+  a Gateway without the field answers 400 to the new default. Until a Gateway
+  release includes it, register with `--signed-requests tenant-default` or
+  `require_signed_requests=None`. No minimum Gateway version can be stated yet.
+- Enforcement covers `/v1/chat/completions` and `/v1/messages`. The session
+  handshake and tool-check routes already always require a signature.
+  Telemetry, register, rotate-key and set-category are not enforced.
+- LLM paths that send no signature will get 403 `signature_required` on an
+  enforced agent: `google_adk.gateway_model()` (LiteLlm),
+  `gateway_chat_model(provider="anthropic")`, and any client built from
+  `openai_client_kwargs()` or `anthropic_client_kwargs()` without
+  `httpx_client()`. Register those agents with `optional`, or route them
+  through a signing client.
+
 ## [0.1.0] - 2026-09-18
 
 Initial core SDK build. Not yet published to PyPI.
