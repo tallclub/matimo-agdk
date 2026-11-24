@@ -107,7 +107,12 @@ import httpx
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from matimo_agdk.config import GatewayConfig  # noqa: E402
-from matimo_agdk.exceptions import AgentSuspendedLocally, GatewayError, ToolDenied  # noqa: E402
+from matimo_agdk.exceptions import (  # noqa: E402
+    AgentSuspended,
+    AgentSuspendedLocally,
+    GatewayError,
+    ToolDenied,
+)  # noqa: E402
 from matimo_agdk.governor import Governor  # noqa: E402
 from matimo_agdk.identity import credentials_paths  # noqa: E402
 
@@ -1118,6 +1123,53 @@ def scenario_tool_check_pending_approved(ctx: Ctx) -> None:
         deactivate_and_delete_policy(ctx, policy_id)
 
 
+@scenario(
+    "tool check long poll: with a 30s poll interval, an approval after ~2s still resolves in under 6s"
+)
+def scenario_tool_check_long_poll(ctx: Ctx) -> None:
+    gov = fresh_governor(ctx, "tool-long-poll")
+    identity_id = gov.identity.identity_id  # type: ignore[union-attr]
+    tool_name = _short("long-poll-tool")
+    gov.set_tool_category(tool_name, "financial")
+    policy_id = create_and_activate_policy(
+        ctx,
+        "AGDK live_check HITL financial tools (long poll)",
+        [
+            {"field": "call.kind", "operator": "equals", "value": "tool"},
+            {"field": "tool.category", "operator": "equals", "value": "financial"},
+        ],
+        "ALLOW_WITH_CONDITIONS",
+    )
+    try:
+        # Plain polling would sleep 30s between status calls, so finishing fast
+        # proves Gateway held the request (waitSeconds) and answered on approval.
+        gov._tools.poll_interval = 30.0  # noqa: SLF001
+        gov._tools.poll_max_interval = 60.0  # noqa: SLF001
+        must(gov._tools.wait_seconds > 0, "long poll is off on this governor")  # noqa: SLF001
+
+        @gov.guard(name=tool_name, category="financial")
+        def wire_transfer(amount: int) -> str:
+            return f"transferred {amount}"
+
+        def _call() -> str:
+            with gov.run("live-check-tool-long-poll"):
+                return wire_transfer(amount=7)
+
+        thread, result = run_in_thread(_call)
+        request_id = latest_pending_approval(ctx, identity_id)
+        time.sleep(2.0)
+        approved_at = time.monotonic()
+        decide_approval(ctx, request_id, "approve")
+        thread.join(timeout=10.0)
+        elapsed = time.monotonic() - approved_at
+        must(not thread.is_alive(), "guard() did not finish within 10s of approval")
+        must(result.get("value") == "transferred 7", f"unexpected result {result}")
+        must(elapsed < 6.0, f"took {elapsed:.1f}s after approval; long poll did not hold")
+        print(f"    resolved {elapsed:.2f}s after approval with a 30s poll interval")
+    finally:
+        deactivate_and_delete_policy(ctx, policy_id)
+
+
 @scenario("tool check PENDING -> rejected: guard() raises ToolDenied once rejected")
 def scenario_tool_check_pending_rejected(ctx: Ctx) -> None:
     gov = fresh_governor(ctx, "tool-pending-no")
@@ -1391,15 +1443,19 @@ def scenario_call_log_deny(ctx: Ctx) -> None:
     identity_id = gov.identity.identity_id  # type: ignore[union-attr]
     suspend_identity(ctx, identity_id, "AGDK live_check call-log DENY scenario")
     try:
+        # The SDK's transport turns a 403 from Gateway into a typed exception.
         client = gov.httpx_client()
         try:
-            resp = client.post("/chat/completions", json=chat_body())
+            client.post("/chat/completions", json=chat_body())
+        except AgentSuspended as exc:
+            must(
+                exc.status_code == 403,
+                f"expected a 403 for a suspended identity, got {exc.status_code}",
+            )
+        else:
+            raise AssertionError("expected AgentSuspended for a suspended identity")
         finally:
             client.close()
-        must(
-            resp.status_code == 403 and resp.json().get("error") == "policy_denied",
-            f"expected a 403 policy_denied for a suspended identity, got {resp.status_code}: {resp.text}",
-        )
 
         deadline = time.monotonic() + 10.0
         rows: list[dict[str, Any]] = []
