@@ -2,48 +2,86 @@
 
 All notable changes to this project are documented in this file.
 
-## [Unreleased]
+## [0.1.1] - 2026-11-28
+
+### Fixed
+
+- **CrewAI: `@tool` functions ran with no Gateway policy check (governance
+  bypass in 0.1.0).** In 0.1.0, `govern_tool()`/`govern_crew()` wrapped only
+  `_run`/`_arun`. CrewAI's `Tool` class (what `@tool` and `Tool(func=...)`
+  build) has its own `run()` that calls `self.func` directly, and CrewAI 1.15's
+  native tool calling calls that `run()`. So a CrewAI agent that used `@tool`
+  functions with a function-calling model ran those tools with no Gateway
+  check: no `/v1/tools/check`, no DENY, no human approval.
+  `BaseTool` subclasses were not affected. `govern_tool()` now wraps `func` for
+  a `crewai.tools.Tool` (sync or async to match), so `run`, `_run`, `_arun`
+  and the native tool map are each checked exactly once. Verified live against
+  a local Gateway (the tool check now appears) and covered by unit tests.
+  **Who is affected:** anyone using the CrewAI adapter in 0.1.0 with `@tool`
+  or `Tool(func=...)` tools. **Upgrade to 0.1.1.**
 
 ### Added
 
-- Tool-check long poll: `ToolGovernor.status()` / `await_decision()` (sync and async) send
-  `waitSeconds` (default 20, server cap 25) so Gateway holds the request until an approval is
-  decided instead of AGDK sleeping between polls. Set `GatewayConfig(tool_check_wait_seconds=0)`
-  or `MATIMO_TOOL_CHECK_WAIT_SECONDS=0` for plain polling. A Gateway that predates the field
-  answers 400 naming it; the governor then stops sending it and polls as before.
-
-- `register(require_signed_requests=True)` (sync and async) and
-  `matimo-agdk register --signed-requests {required,optional,tenant-default}`:
-  registration now sends `requireSignedRequests` so the agent is
-  signed-required from the start. `False` (`optional`) sends `false`; `None`
-  (`tenant-default`) omits the field.
+- Tool-check long poll: `ToolGovernor.status()` / `await_decision()` (sync and
+  async) send `waitSeconds` (default 20, server cap 25), so Gateway holds the
+  request until an approval is decided instead of AGDK sleeping between polls.
+  Set `GatewayConfig(tool_check_wait_seconds=0)` or
+  `MATIMO_TOOL_CHECK_WAIT_SECONDS=0` for plain polling. A Gateway that
+  predates the field answers 400 naming it; the governor then stops sending
+  it and polls as before.
+- `register(require_signed_requests=...)` (sync and async) and
+  `matimo-agdk register --signed-requests {required,optional,tenant-default}`.
+  `True` (`required`, the default) sends `requireSignedRequests: true`, so the
+  agent is signed-required from the start. `False` (`optional`) sends `false`.
+  `None` (`tenant-default`) omits the field.
 - A 400 `validation_failed` naming `requireSignedRequests` is re-raised with an
-  actionable message. AGDK does not retry without the field, because that would
-  silently register an unenforced agent.
+  actionable message. AGDK does not retry without the field, because that
+  would silently register an unenforced agent.
 - `require_signed_requests=True` with `signing_enabled=False` raises
   `ValueError` before any request is sent.
 
+### Changed
+
+- **Registration is signed-required by default.** See Compatibility: against
+  any Gateway released so far, a plain `matimo-agdk register` fails with 400
+  and nothing is registered.
+
+### Documentation
+
+- README: rapid suspend documented as polling (the guarantee) plus the SSE
+  push channel (best-effort, with `governor.control_stream_status` and the off
+  switch). The old text said suspend state was never pushed.
+- `identity.py`: the identity metadata file holds `identity_token`, a bearer
+  credential. Docstrings now say both credential files are secrets.
+- README and user manual: install from PyPI; `MATIMO_TOOL_CHECK_WAIT_SECONDS`;
+  signed-required registration and the `tenant-default` workaround.
+
 ### Compatibility
 
-- The Gateway side (Universal-AgentForge, branch `feature/matimo-super-agent`,
-  commit `6fc562de`) is not yet released: it is not contained in any tag, and
-  the latest tag, `v1.3.1`, predates it. Its registration schema is strict, so
-  a Gateway without the field answers 400 to the new default. Until a Gateway
-  release includes it, register with `--signed-requests tenant-default` or
-  `require_signed_requests=None`. No minimum Gateway version can be stated yet.
+- The Gateway side of signed-required registration (Universal-AgentForge,
+  branch `feature/matimo-super-agent`, commit `6fc562de`) is not yet released:
+  it is not contained in any tag, and the latest tag, `v1.3.1`, predates it.
+  Its registration schema is strict, so a Gateway without the field answers
+  400 to the new default. Until a Gateway release includes it, register with
+  `--signed-requests tenant-default` or `require_signed_requests=None`. No
+  minimum Gateway version can be stated yet. Agents that are already
+  registered are not affected.
+- Long poll needs no Gateway change to be safe: without Gateway support,
+  AGDK falls back to plain polling on its own.
 - Enforcement covers `/v1/chat/completions` and `/v1/messages`. The session
   handshake and tool-check routes already always require a signature.
   Telemetry, register, rotate-key and set-category are not enforced.
 - LLM paths that send no signature will get 403 `signature_required` on an
-  enforced agent: `google_adk.gateway_model()` (LiteLlm),
-  `gateway_chat_model(provider="anthropic")`, and any client built from
-  `openai_client_kwargs()` or `anthropic_client_kwargs()` without
+  enforced agent: `gateway_chat_model(provider="anthropic")`, the async
+  methods of `gateway_chat_model(provider="openai")`, and any client built
+  from `openai_client_kwargs()` or `anthropic_client_kwargs()` without
   `httpx_client()`. Register those agents with `optional`, or route them
-  through a signing client.
+  through a signing client. (`google_adk.gateway_model()` signs every request
+  and is not affected.)
 
-## [0.1.0] - 2026-09-18
+## [0.1.0] - 2026-09-28
 
-Initial core SDK build. Not yet published to PyPI.
+Initial core SDK build. Published to PyPI on 2026-09-28.
 
 ### Changed (2026-09-28, Google ADK's `gateway_model()` no longer routes through `litellm`)
 
@@ -614,7 +652,6 @@ added Dependabot for `uv` and GitHub Actions.
 
 ### Known gaps
 
-- No PyPI package published yet; install from a checkout.
 - The LangChain-with-Anthropic path sends the session header but no
   per-request signature (see the adapter docstring). Google ADK got full
   per-request signing on 2026-09-28 (see that date's entry above) and is no
