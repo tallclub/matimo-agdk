@@ -70,6 +70,9 @@ class GatewayConfig(BaseModel):
     # Longest silence the stream may have before it is treated as dead and
     # reconnected. Must exceed the server's keepalive interval (15 s).
     control_stream_read_timeout: float = Field(default=45.0, gt=0)
+    # Seconds Gateway may hold a tool-check status poll open waiting for an
+    # approval (server cap 25). 0 = plain polling. Env: MATIMO_TOOL_CHECK_WAIT_SECONDS.
+    tool_check_wait_seconds: int = Field(default=20, ge=0, le=25)
 
     # What a tool call does when Gateway cannot answer its check at all (a
     # connection error, timeout or 5xx; never a 4xx and never a DENY). See
@@ -205,6 +208,8 @@ class GatewayConfig(BaseModel):
             values["tool_check_failure_mode"] = env["MATIMO_TOOL_CHECK_FAILURE_MODE"]
         if env.get("MATIMO_FAIL_OPEN_MAX_STALE_SECONDS"):
             values["fail_open_max_stale_seconds"] = env["MATIMO_FAIL_OPEN_MAX_STALE_SECONDS"]
+        if env.get("MATIMO_TOOL_CHECK_WAIT_SECONDS"):
+            values["tool_check_wait_seconds"] = int(env["MATIMO_TOOL_CHECK_WAIT_SECONDS"])
         if env.get("MATIMO_CONTROL_STREAM"):
             values["control_stream_enabled"] = env["MATIMO_CONTROL_STREAM"].strip().lower() not in (
                 "0",

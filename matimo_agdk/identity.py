@@ -103,9 +103,10 @@ class IdentityCredentials:
     created_at: str | None = None
 
     def to_metadata_dict(self) -> dict[str, Any]:
-        """Non-secret fields only -- never includes private_key_pem. This
-        is what gets written to the plain-JSON half of the credentials
-        file; the PEM goes in its own file, see save_credentials()."""
+        """Everything except private_key_pem. NOT safe to display or log:
+        it includes identity_token, which is a bearer credential for this
+        identity. Treat the resulting file as a secret. The PEM goes in
+        its own file, see save_credentials()."""
         return {
             "identity_id": self.identity_id,
             "identity_token": self.identity_token,
@@ -166,9 +167,11 @@ def save_credentials(
 ) -> tuple[Path, Path]:
     """Persists identity metadata and the private key to two separate
     files under ~/.matimo/agents/ by default (or credentials_dir). The
-    private key is genuine key material, so it is kept apart from the
-    rest of the (non-secret) identity metadata, with restrictive
-    permissions applied to both files.
+    private key is kept apart from the identity metadata file, but BOTH
+    files are secrets: the metadata file holds identity_token, a bearer
+    credential. Restrictive permissions are applied to both (real on
+    POSIX; not enforced on Windows, so put the directory on a
+    user-private location there).
 
     There is no server-side retrieval of a lost private key -- losing this
     file means registering fresh or, if the old identity + org API key are

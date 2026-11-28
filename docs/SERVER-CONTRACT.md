@@ -144,7 +144,8 @@ Auth: `Bearer <org API key>` with `identity:manage` scope. Rate limit: 500/hour 
   externalFramework: "langchain" | "crewai" | "google-adk" | "custom",
   allowedToolCategories?: string[],
   allowedLlmModels?: string[],
-  registrationMetadata?: Record<string, unknown>
+  registrationMetadata?: Record<string, unknown>,
+  requireSignedRequests?: boolean   // unreleased Gateway (feature/matimo-super-agent, 6fc562de); omitted = tenant default
 }
 ```
 `externalFramework` enum is `EXTERNAL_FRAMEWORKS` (`gateway.ts:147`), mirrored exactly by the DB

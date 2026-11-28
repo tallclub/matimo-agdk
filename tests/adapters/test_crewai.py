@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 from unittest.mock import MagicMock
 
@@ -370,3 +371,89 @@ def test_interceptor_uncorrelated_without_governor_run(
     llm_events = [e for e in captured if e.get("kind") == "llm"]
     assert llm_events, "expected an llm span to have been emitted"
     assert llm_events[0]["runId"]  # a fresh id was generated, not blank
+
+
+# 2026-11-28: a `@tool` function (crewai.tools.Tool) has its own run() that calls
+# self.func directly, so wrapping _run alone let CrewAI's native tool calling
+# (which calls tool.run) skip the policy check. Found live against Gateway.
+
+
+def _decorated_tool():  # noqa: ANN202 - crewai's Tool type is generic
+    from crewai.tools import tool
+
+    @tool("search")
+    def search(query: str) -> str:
+        """Search the web."""
+        return f"results for {query}"
+
+    return search
+
+
+def _counting_governor(decision: str = "ALLOW") -> MagicMock:
+    gov = MagicMock()
+    gov.check_and_wait = MagicMock(return_value=ToolDecision(decision=decision, reason="nope"))
+    gov.check_tool = gov.check_and_wait
+    return gov
+
+
+def test_decorated_tool_run_is_checked_once() -> None:
+    from matimo_agdk.adapters.crewai import govern_tool
+
+    gov = _counting_governor()
+    t = govern_tool(_decorated_tool(), gov)
+    assert t.run(query="matimo") == "results for matimo"
+    assert gov.check_and_wait.call_count == 1
+
+
+def test_decorated_tool_every_call_path_is_checked_exactly_once() -> None:
+    from crewai.utilities.agent_utils import convert_tools_to_openai_schema, parse_tools
+
+    from matimo_agdk.adapters.crewai import govern_crew
+
+    gov = _counting_governor()
+    t = _decorated_tool()
+    govern_crew([t], gov)
+
+    t._run(query="a")  # noqa: SLF001 - CrewAI's ReAct path
+    parse_tools([t])[0].invoke({"query": "b"})  # structured tool built at kickoff
+    _, available, _ = convert_tools_to_openai_schema([t])
+    available["search"](query="c")  # native tool calling
+    assert gov.check_and_wait.call_count == 3
+
+
+def test_decorated_tool_deny_on_native_path_never_runs_the_function() -> None:
+    from crewai.tools.base_tool import Tool
+    from crewai.utilities.agent_utils import convert_tools_to_openai_schema
+
+    from matimo_agdk.adapters.crewai import govern_tool
+
+    ran = {"n": 0}
+
+    def delete_everything(target: str) -> str:
+        """Delete things."""
+        ran["n"] += 1
+        return "deleted"
+
+    t = govern_tool(
+        Tool(name="nuke", description="d", func=delete_everything), _counting_governor("DENY")
+    )
+    _, available, _ = convert_tools_to_openai_schema([t])
+    with pytest.raises(ToolDenied):
+        available["nuke"](target="prod")
+    assert ran["n"] == 0
+
+
+def test_decorated_async_tool_is_checked() -> None:
+    from crewai.tools.base_tool import Tool
+
+    from matimo_agdk.adapters.crewai import govern_tool
+
+    async def fetch(url: str) -> str:
+        return f"got {url}"
+
+    gov = _counting_governor("DENY")
+    t = govern_tool(Tool(name="fetch", description="d", func=fetch), gov)
+    assert inspect.iscoroutinefunction(t.func)
+    with pytest.raises(ToolDenied):
+        asyncio.run(t.arun(url="x"))
+    assert gov.check_and_wait.call_count == 1

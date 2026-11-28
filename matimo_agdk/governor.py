@@ -81,6 +81,65 @@ def _bind_hint(exc: ImportError) -> ImportError:
     return ImportError(f"{_HTTPX2_HINT} ({exc})")
 
 
+REQUIRE_SIGNED_FIELD = "requireSignedRequests"
+
+
+def _build_register_body(
+    config: GatewayConfig,
+    *,
+    display_name: str | None,
+    framework: str | None,
+    allowed_tool_categories: list[str] | None,
+    allowed_llm_models: list[str] | None,
+    registration_metadata: dict[str, Any] | None,
+    require_signed_requests: bool | None,
+) -> dict[str, Any]:
+    body: dict[str, Any] = {
+        "displayName": display_name or config.agent_name,
+        "externalFramework": framework or config.framework,
+    }
+    if allowed_tool_categories is not None:
+        body["allowedToolCategories"] = allowed_tool_categories
+    if allowed_llm_models is not None:
+        body["allowedLlmModels"] = allowed_llm_models
+    if registration_metadata is not None:
+        body["registrationMetadata"] = registration_metadata
+    if require_signed_requests is not None:
+        # None omits the key entirely, which is the only form a Gateway that
+        # predates this field accepts (its registration schema is strict).
+        body[REQUIRE_SIGNED_FIELD] = require_signed_requests
+    if require_signed_requests is True and not config.signing_enabled:
+        raise ValueError(
+            "require_signed_requests=True conflicts with signing_enabled=False: "
+            "Gateway would answer 403 signature_required on every LLM call. "
+            "Enable signing, or pass require_signed_requests=False/None."
+        )
+    return body
+
+
+def _explain_register_error(exc: GatewayError, body: dict[str, Any]) -> GatewayError:
+    """A 400 validation_failed naming requireSignedRequests means the Gateway
+    predates the field. Re-raise with an actionable message rather than
+    silently retrying without it: that would register an agent the caller
+    asked to be signed-required as unenforced."""
+    if (
+        REQUIRE_SIGNED_FIELD in body
+        and exc.status_code == 400
+        and exc.code == "validation_failed"
+        and REQUIRE_SIGNED_FIELD in exc.message
+    ):
+        return GatewayError(
+            "This Gateway does not support the requireSignedRequests registration "
+            "field (it needs a Gateway release that includes it). Nothing was "
+            "registered. Pass require_signed_requests=None (CLI: "
+            "--signed-requests tenant-default) to register without the field. "
+            f"Server said: {exc.message}",
+            status_code=exc.status_code,
+            code=exc.code,
+        )
+    return exc
+
+
 def _now_iso() -> str:
     return datetime.now(UTC).isoformat()
 
@@ -152,27 +211,6 @@ def _identity_from_response(
         public_key_fingerprint=data.get("publicKeyFingerprint"),
         created_at=data.get("createdAt") or fallback_created_at,
     )
-
-
-def _register_body(
-    config: GatewayConfig,
-    display_name: str | None,
-    framework: str | None,
-    allowed_tool_categories: list[str] | None,
-    allowed_llm_models: list[str] | None,
-    registration_metadata: dict[str, Any] | None,
-) -> dict[str, Any]:
-    body: dict[str, Any] = {
-        "displayName": display_name or config.agent_name,
-        "externalFramework": framework or config.framework,
-    }
-    if allowed_tool_categories is not None:
-        body["allowedToolCategories"] = allowed_tool_categories
-    if allowed_llm_models is not None:
-        body["allowedLlmModels"] = allowed_llm_models
-    if registration_metadata is not None:
-        body["registrationMetadata"] = registration_metadata
-    return body
 
 
 def _require_api_key(config: GatewayConfig) -> None:
@@ -301,6 +339,7 @@ class Governor:
             tenant_id=identity.tenant_id,
             external_framework=identity.external_framework,
             outage=_outage_guard(self.config, lambda: self.state),
+            wait_seconds=self.config.tool_check_wait_seconds,
         )
         self._identity = identity
 
@@ -318,6 +357,7 @@ class Governor:
         registration_metadata: dict[str, Any] | None = None,
         persist: bool = True,
         overwrite: bool = False,
+        require_signed_requests: bool | None = True,
     ) -> IdentityCredentials:
         """POST /v1/identities. Not idempotent server-side -- calling this
         twice creates two identities. Persists the one-time privateKeyPem
@@ -327,15 +367,19 @@ class Governor:
         name = display_name or self.config.agent_name
         if persist and not overwrite:
             _refuse_to_overwrite(self.config, name)
-        body = _register_body(
+        body = _build_register_body(
             self.config,
-            display_name,
-            framework,
-            allowed_tool_categories,
-            allowed_llm_models,
-            registration_metadata,
+            display_name=display_name,
+            framework=framework,
+            allowed_tool_categories=allowed_tool_categories,
+            allowed_llm_models=allowed_llm_models,
+            registration_metadata=registration_metadata,
+            require_signed_requests=require_signed_requests,
         )
-        resp = self._http.request("POST", REGISTER_PATH, json_body=body, sign=False)
+        try:
+            resp = self._http.request("POST", REGISTER_PATH, json_body=body, sign=False)
+        except GatewayError as exc:
+            raise _explain_register_error(exc, body) from exc
         identity = _identity_from_response(resp.data, base_url=self.config.base_url)
         # Bind before persisting: the key exists exactly once, so it must be held
         # in memory even if the disk write below fails.
@@ -908,6 +952,7 @@ class AsyncGovernor:
             tenant_id=identity.tenant_id,
             external_framework=identity.external_framework,
             outage=_outage_guard(self.config, lambda: self.state),
+            wait_seconds=self.config.tool_check_wait_seconds,
         )
         self._identity = identity
 
@@ -925,21 +970,26 @@ class AsyncGovernor:
         registration_metadata: dict[str, Any] | None = None,
         persist: bool = True,
         overwrite: bool = False,
+        require_signed_requests: bool | None = True,
     ) -> IdentityCredentials:
         """Async twin of Governor.register()."""
         _require_api_key(self.config)
         name = display_name or self.config.agent_name
         if persist and not overwrite:
             _refuse_to_overwrite(self.config, name)
-        body = _register_body(
+        body = _build_register_body(
             self.config,
-            display_name,
-            framework,
-            allowed_tool_categories,
-            allowed_llm_models,
-            registration_metadata,
+            display_name=display_name,
+            framework=framework,
+            allowed_tool_categories=allowed_tool_categories,
+            allowed_llm_models=allowed_llm_models,
+            registration_metadata=registration_metadata,
+            require_signed_requests=require_signed_requests,
         )
-        resp = await self._http.request("POST", REGISTER_PATH, json_body=body, sign=False)
+        try:
+            resp = await self._http.request("POST", REGISTER_PATH, json_body=body, sign=False)
+        except GatewayError as exc:
+            raise _explain_register_error(exc, body) from exc
         identity = _identity_from_response(resp.data, base_url=self.config.base_url)
         self._bind_identity(identity)
         if persist:

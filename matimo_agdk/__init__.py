@@ -30,7 +30,7 @@ from .governor import AsyncGovernor, Governor
 from .telemetry import GovernanceState
 from .tools import ToolDecision
 
-__version__ = "0.1.0"
+__version__ = "0.1.1"
 
 __all__ = [
     "Governor",

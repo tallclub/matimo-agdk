@@ -22,9 +22,7 @@ support.
 
 ## Install
 
-Not on PyPI yet: until it is, install from a checkout of this repository
-(`pip install -e ".[all]"` or `uv sync --all-extras`). The commands below
-show the intended PyPI form. Python 3.13 or newer is required.
+Published on PyPI as `matimo-agdk`. Python 3.13 or newer is required.
 
 ```bash
 pip install matimo-agdk
@@ -52,6 +50,18 @@ The full guide, from getting an API key to operating an agent, is [docs/USER-MAN
    export MATIMO_API_KEY=me-live-...
    matimo-agdk register --name my-agent --framework custom
    ```
+
+   Registration asks Gateway to require a valid `Matimo-Agent-Signature` on
+   this agent's LLM calls (`requireSignedRequests: true`). Pass
+   `--signed-requests optional` to turn that off, or
+   `--signed-requests tenant-default` to omit the field and let the tenant
+   default apply. This needs a Gateway release that supports the field. No
+   released Gateway supports it yet: the default gets a 400 and nothing is
+   registered, so against a released Gateway use `tenant-default`.
+   `gateway_chat_model(provider="anthropic")`, the async methods of
+   `gateway_chat_model(provider="openai")`, and clients built from
+   `*_client_kwargs()` alone do not sign LLM calls, so register agents that
+   use them with `optional`.
 
    This writes `~/.matimo/agents/my-agent.json` (identity metadata) and
    `~/.matimo/agents/my-agent.pem` (the private key, 0600 on POSIX). The
@@ -140,7 +150,7 @@ before assuming attaching a callback/plugin alone is enough.
 |---|---|---|---|---|---|
 | LangChain | `MatimoCallbackHandler`/`AsyncMatimoCallbackHandler` (telemetry) **+** `govern_tools()` (enforcement) | `gateway_chat_model(provider="openai"\|"anthropic")` | `govern_tools()`'s wrapped `_run`/`_arun` -- the callback alone can only crash the chain, not deny gracefully (see the module docstring) | Full (`openai`), session-header-only (`anthropic`) | langchain-core 1.6.3, langchain-openai 1.6.2, langchain-anthropic 1.7.2 |
 | Google ADK | `MatimoPlugin(governor)` on `Runner(plugins=[...])` | `gateway_model()` (real `openai` SDK, no `litellm`) | `MatimoPlugin.before_tool_callback`'s dict short-circuit -- ADK's own documented graceful-DENY contract | Full: live session token, run id, and per-request JWS via `governor.httpx_async_client()` | google-adk 2.9.1, openai 2.54.0 |
-| CrewAI | `govern_crew(crew_or_agents, governor)` | `gateway_llm()` | The wrapped `_run`/`_arun` on each tool | Full: live session token, run id, and per-request JWS via CrewAI's transport interceptor (verified live with `requireSignedRequests=true`) | crewai 1.15.22 |
+| CrewAI | `govern_crew(crew_or_agents, governor)` | `gateway_llm()` | The wrapped `func` of each `@tool`/`Tool(func=...)` (covers CrewAI's native tool calling), or the wrapped `_run`/`_arun` of any other `BaseTool` (0.1.0 wrapped only `_run`/`_arun`, see CHANGELOG 0.1.1) | Full: live session token, run id, and per-request JWS via CrewAI's transport interceptor (verified live with `requireSignedRequests=true`) | crewai 1.15.22 |
 | AutoGen | `govern_tools(tools, governor)` | `gateway_model_client()` | The wrapped `run()` on each `BaseTool` | Full | autogen-core/-agentchat/-ext 0.7.5 (modern generation only -- see below) |
 | Any other framework | `govern(callable_or_tools, governor)` | build your own client with `governor.openai_client_kwargs()`/`httpx_client()` | `governor.guard()` under the hood | Depends on your client | No framework dependency at all |
 
@@ -217,16 +227,29 @@ next, on two different timescales:
   is read fresh from the database on every such call, never from a stale
   cache. This is real and immediate.
 - **AGDK's own `governor.state`/`is_suspended()`/`raise_if_suspended()`/
-  `on_suspend(callback)` are POLLED, not pushed.** They reflect whatever
-  the last telemetry heartbeat response said, which can lag the true
-  server state by up to one heartbeat interval (sized automatically from
-  the server's reported staleness window, clamped to 15s-5min, or set
-  explicitly via `heartbeat_interval`). This is why the product calls this
-  "rapid suspend," never "instant kill": a long-running loop that never
-  calls Gateway again and never checks `governor.state` in between could,
-  in principle, keep running locally for up to that interval even after
-  being suspended. There is no push-based kill channel in v1 -- see
-  `docs/SERVER-CONTRACT.md` section 10.
+  `on_suspend(callback)` are updated by two paths: polling is the
+  guarantee, a push channel is the fast path.**
+  - *Polling (always on).* They reflect the last telemetry heartbeat
+    response, which can lag the true server state by up to one heartbeat
+    interval (sized automatically from the server's reported staleness
+    window, clamped to 15s-5min, or set explicitly via `heartbeat_interval`).
+  - *Push (on by default, best-effort).* A background consumer keeps
+    `GET /v1/control/stream` (Server-Sent Events) open and typically applies
+    a suspend, revoke or emergency-stop within about a second. A pushed
+    event only ever *tightens* local state; a relaxing event triggers an
+    immediate poll instead of being trusted. Check
+    `governor.control_stream_status` (`connecting`, `connected`, `backoff`,
+    `unsupported`, `disabled`). Disable with
+    `GatewayConfig(control_stream_enabled=False)` or `MATIMO_CONTROL_STREAM=0`.
+    An older Gateway without the route falls back to polling automatically.
+
+  Do not rely on the push channel for a hard bound: it can be down
+  (`backoff`/`unsupported`/`disabled`), and in that case the polling
+  interval above is the bound. This is why the product calls this "rapid
+  suspend," never "instant kill": a long-running loop that never calls
+  Gateway and never checks `governor.state` could keep running locally
+  for up to that interval, and a compromised or patched process can ignore
+  either signal. See `docs/SERVER-CONTRACT.md` sections 7.3 and 10.
 
 ## When Gateway is unreachable
 
@@ -291,6 +314,7 @@ variables > the credentials file written by `matimo-agdk register`.
 | `MATIMO_FRAMEWORK` | `langchain` \| `google-adk` \| `crewai` \| `autogen` \| `custom` |
 | `MATIMO_TOOL_CHECK_FAILURE_MODE` | `fail_closed` (default) \| `fail_open_bounded`; see "When Gateway is unreachable" |
 | `MATIMO_FAIL_OPEN_MAX_STALE_SECONDS` | How stale `fail_open_bounded` may be, in seconds (default and maximum 300) |
+| `MATIMO_TOOL_CHECK_WAIT_SECONDS` | How long Gateway may hold a tool-check status poll waiting for an approval (default 20, maximum 25). `0` means plain polling |
 
 Code-only settings on `GatewayConfig`: `tool_check_breaker_threshold` (3),
 `tool_check_breaker_cooldown` (30 s), and `capture_tool_results` (False).
