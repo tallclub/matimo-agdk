@@ -93,13 +93,11 @@ This walkthrough uses no AI framework, only plain Python. You will register an a
 
 ### Step 1. Install
 
-AGDK is not on PyPI yet, so install from a checkout of this repository, from the repository folder:
-
 ```bash
-uv sync --all-extras          # or:  pip install -e ".[all]"
+pip install "matimo-agdk[all]"     # or:  uv add "matimo-agdk[all]"
 ```
 
-Once it is published, this becomes `pip install matimo-agdk`.
+To work from a checkout of this repository instead, run `uv sync --all-extras` (or `pip install -e ".[all]"`) in the repository folder.
 
 ### Step 2. Tell AGDK where Gateway is and who you are
 
@@ -124,6 +122,8 @@ matimo-agdk register --name my-first-agent --framework custom
 ```
 
 > The command is `matimo-agdk` (not `matimo`). `--framework custom` means "plain Python". Other values are `langchain`, `google-adk`, `crewai` and `autogen`.
+
+> By default, registration asks Gateway to require a signature on this agent's LLM calls. A Gateway that does not support this yet answers with an error that names `requireSignedRequests`, and nothing is registered. In that case, run the same command with `--signed-requests tenant-default` added.
 
 You will see something like:
 
@@ -306,6 +306,7 @@ Details and caveats for each framework are in Part 12.
 | You see | What it means | Fix |
 |---|---|---|
 | `error: no identity found. Run matimo-agdk register first.` | AGDK looked for your files under a different name. Commands like `status` and `doctor` use `MATIMO_AGENT_NAME`, then the default `matimo-agent`, unless you pass `--name`. | Add `--name <the name you registered>`, or set `MATIMO_AGENT_NAME` for the terminal session. Files live in `~/.matimo/agents/`. |
+| `This Gateway does not support the requireSignedRequests registration field` | Your Gateway predates signed-required registration. Nothing was registered. | Run `register` again with `--signed-requests tenant-default`. |
 | `matimo: command not found` | The command is `matimo-agdk`. | Use `matimo-agdk`. If that is also missing, install the package (Step 1) and activate your virtual environment. |
 | `[FAIL] no org API key configured` | `MATIMO_API_KEY` is not set in this terminal. | Repeat Step 2. Environment variables do not carry over to a new terminal window. |
 | Error mentioning `invalid_api_key` (HTTP 401) | The key is wrong, expired or revoked. | Ask your admin for a new one. |
@@ -397,6 +398,7 @@ Precedence, highest first: keyword arguments to `Governor(...)` or `Governor.fro
 | `MATIMO_TOOL_CHECK_FAILURE_MODE` | `fail_closed` or `fail_open_bounded` (see "When Gateway is down") | `fail_closed` |
 | `MATIMO_FAIL_OPEN_MAX_STALE_SECONDS` | How stale `fail_open_bounded` may be. Larger than 300 is rejected. | `300` |
 | `MATIMO_CONTROL_STREAM` | `0`/`false`/`off` disables the rapid-suspend push channel; anything else (or unset) leaves it on | on |
+| `MATIMO_TOOL_CHECK_WAIT_SECONDS` | Seconds Gateway may hold a tool-check status poll waiting for an approval (maximum 25). `0` means plain polling. A Gateway without long poll is detected and plain polling is used | `20` |
 
 You normally never set `MATIMO_TENANT_ID` yourself. It is saved in the credentials file at registration. It is only needed when you skip that file and supply the whole identity through environment variables.
 
@@ -410,7 +412,7 @@ For a container, mount nothing: set `MATIMO_IDENTITY_TOKEN`, `MATIMO_IDENTITY_ID
 
 ### Identity and signing
 
-Every request that matters (session handshake, LLM calls, tool checks) carries `Matimo-Agent-Signature`, a compact ES256 JWS over a hash of the exact request bytes, signed with the agent's private key. Gateway verifies it against the public key it holds and publishes at `GET /v1/identities/:id/jwks`. Signing is always on in the SDK, and an admin decides per identity whether Gateway requires it (`requireSignedRequests`). Telemetry is not signed by design.
+Every request that matters (session handshake, LLM calls, tool checks) carries `Matimo-Agent-Signature`, a compact ES256 JWS over a hash of the exact request bytes, signed with the agent's private key. Gateway verifies it against the public key it holds and publishes at `GET /v1/identities/:id/jwks`. Signing is always on in the SDK. Whether Gateway requires it is set per identity (`requireSignedRequests`). `matimo-agdk register` asks for it by default (`--signed-requests required`). This needs a Gateway release that supports the field, and no released Gateway does yet: against one, use `--signed-requests tenant-default`. Telemetry is not signed by design.
 
 ### Session
 
