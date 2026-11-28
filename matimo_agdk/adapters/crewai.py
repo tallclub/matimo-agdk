@@ -18,7 +18,10 @@ Two pieces:
 
 ## What enforces what
 
-`_run`/`_arun` wrapping is the only enforcement mechanism for CrewAI (there
+Wrapping is the only enforcement mechanism for CrewAI: `func` for a
+`crewai.tools.Tool` (`@tool` / `Tool(func=...)`, whose own `run()` calls `func`
+directly and skips `_run`, and is what CrewAI's native tool calling invokes),
+`_run`/`_arun` for any other `BaseTool` subclass (there
 is no callback-based veto point analogous to a LangChain
 `BaseCallbackHandler` in CrewAI's tool-dispatch path). `mode="govern"`
 (default) raises `ToolDenied` from inside the wrapped `_run`/`_arun` on a
@@ -64,6 +67,7 @@ every tool call in the crew shows up as its own separate, uncorrelated
 from __future__ import annotations
 
 import functools
+import inspect
 import json
 import time
 from contextvars import ContextVar
@@ -253,6 +257,23 @@ def govern_tool(
     if getattr(tool, "_matimo_governed", False):
         return tool
     name = getattr(tool, "name", None) or type(tool).__name__
+
+    # A `crewai.tools.Tool` (what `@tool` and `Tool(func=...)` build) has its own `run()` that calls
+    # `self.func` directly, never `_run`, and CrewAI's native tool-calling path calls exactly that
+    # `run()`. Wrapping `_run` alone let those calls skip the policy check (2026-11-28). Its
+    # `_run`/`_arun` also just call `self.func`, so wrapping `func` covers every path exactly once.
+    from crewai.tools.base_tool import Tool as CrewFuncTool
+
+    if isinstance(tool, CrewFuncTool) and callable(getattr(tool, "func", None)):
+        func = tool.func
+        wrap = _wrap_async_run if inspect.iscoroutinefunction(func) else _wrap_sync_run
+        tool.func = wrap(func, name, governor, mode, category)
+        try:
+            tool._matimo_governed = True  # type: ignore[attr-defined]  # noqa: SLF001
+        except Exception:  # noqa: BLE001 - a stricter pydantic config could reject this; harmless
+            pass
+        return tool
+
     base_run = getattr(tool, "_run", None)
     if base_run is not None:
         tool._run = _wrap_sync_run(base_run, name, governor, mode, category)  # noqa: SLF001
