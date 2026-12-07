@@ -56,7 +56,8 @@ all = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/tallclub/matimo-agdk"
+Homepage = "https://matimo.ai/docs/agdk"
+Documentation = "https://matimo.ai/docs/agdk"
 Repository = "https://github.com/tallclub/matimo-agdk"
 Changelog = "https://github.com/tallclub/matimo-agdk/blob/main/CHANGELOG.md"
 
